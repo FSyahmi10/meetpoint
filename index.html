@@ -592,7 +592,6 @@ function addFriend(name, lat, lon) {
     f.lat = p.lat; f.lon = p.lng;
     clearResult();
     renderFriends();
-    persist();
   });
   markers[id] = m;
 
@@ -603,14 +602,12 @@ function addFriend(name, lat, lon) {
         f.name = d;
         m.setIcon(friendIcon(f));
         renderFriends();
-        persist();
       }
     }).catch(() => {});
   }
 
   clearResult();
   renderFriends();
-  persist();
 }
 
 function removeFriend(id) {
@@ -625,7 +622,6 @@ function removeFriend(id) {
   });
   clearResult();
   renderFriends();
-  persist();
 }
 
 function clearResult() {
@@ -657,7 +653,6 @@ function renderFriends() {
       f.name = e.target.value.trim() || f.name;
       markers[f.id].setIcon(friendIcon(f));
       renderFriends();
-      persist();
     });
     row.querySelector(".friend-remove").addEventListener("click", () => removeFriend(f.id));
     list.appendChild(row);
@@ -1005,14 +1000,6 @@ function buildShareUrl() {
   return base + "#" + serialize();
 }
 
-function persist() {
-  try {
-    const data = JSON.stringify(friends.map((f) => ({ name: f.name, lat: f.lat, lon: f.lon })));
-    localStorage.setItem("meetup-friends", data);
-    history.replaceState(null, "", "#" + serialize());
-  } catch (e) { /* sandboxed iframe: ignore */ }
-}
-
 $("res-share").addEventListener("click", async () => {
   const url = buildShareUrl();
   try {
@@ -1049,16 +1036,14 @@ $("layers").addEventListener("click", () => {
   $("layers").textContent = useDarkTiles ? "Light map" : "Dark map";
 });
 
-/* ---------- Boot: restore from hash or localStorage ---------- */
+/* ---------- Boot: start empty, except when opening a shared link ---------- */
 function boot() {
+  // Only restore friends from a shared link (the URL hash). A normal visit
+  // starts empty so friends can be added manually each time.
   try {
     const h = decodeURIComponent(location.hash.replace(/^#/, ""));
     if (h && deserialize(h)) return;
-  } catch (e) { /* malformed hash — fall through */ }
-  try {
-    const s = localStorage.getItem("meetup-friends");
-    if (s && deserialize(s)) return;
-  } catch (e) {}
+  } catch (e) { /* malformed hash — ignore */ }
   renderFriends();
 }
 boot();
