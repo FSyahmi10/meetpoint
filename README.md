@@ -14,7 +14,7 @@ Give it where each friend is, and Meetpoint computes the meeting point that mini
 
 ## How to run
 
-It's a single static page — no build step, no API keys required.
+It's a single static page — no build step, and it works out of the box (routing + geocoding run on free public APIs; an OpenRouteService key is already configured, with a keyless fallback).
 
 1. Download `index.html` and open it in any browser, **or**
 2. Visit the hosted version: <https://fsyahmi10.github.io/meetpoint/>
@@ -36,10 +36,11 @@ If the road API is unreachable, it falls back to straight-line (Haversine) dista
 
 - [Leaflet](https://leafletjs.com/) — map
 - [CARTO basemaps](https://carto.com/basemaps/) — dark / light tiles
-- [OSRM demo server](https://project-osrm.org/) — road routing + distance matrix
-- [OpenStreetMap Nominatim](https://nominatim.org/) — geocoding
+- [OpenRouteService](https://openrouteservice.org/) via `api.heigit.org` — road routing, distance matrix, and geocoding, with a fallback chain to the [OSRM demo server](https://project-osrm.org/) and [OpenStreetMap Nominatim](https://nominatim.org/)
+- Straight-line (Haversine) as a last-resort fallback
 
 ## Caveats
 
-- Uses free public endpoints with rate limits; fine for personal use. For production, self-host OSRM/Nominatim or switch to a keyed routing provider.
+- Routing and geocoding use free, rate-limited public endpoints (OpenRouteService key, OSRM demo, Nominatim); fine for personal use. For production, self-host or use a dedicated keyed plan.
+- The OpenRouteService key ships in the page source (this is a static client-side app). Restrict it to your domain in the HeiGIT dashboard (`https://account.heigit.org/`) so others can't spend your quota.
 - The meeting point is an approximation (grid search with one refinement), typically within roughly a kilometre of the true road-network optimum.

@@ -444,12 +444,17 @@
 
 /* =========================================================================
  * Meetpoint — fair meeting-point finder
- * Geocoding:  Nominatim (OSM)   — free, no key, 1 req/s limit
- * Road net:   OSRM public demo  — distance matrix + route geometry
- * Fallback:   straight-line (haversine) if the road API is unavailable.
+ * Geocoding:  OpenRouteService (Pelias) — keyed; Nominatim fallback
+ * Road net:   OpenRouteService matrix + directions — OSRM demo fallback
+ * Fallback:   straight-line (haversine) if the road APIs are unavailable.
  * ========================================================================= */
 
 const OSRM = "https://router.project-osrm.org";
+const ORS = "https://api.heigit.org";
+// OpenRouteService key. This is a client-side app, so the key ships in the
+// page source — restrict it to your domain in the HeiGIT dashboard to stop
+// others from burning your quota. See https://account.heigit.org/
+const ORS_KEY = "eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6IjgzMDVjMzA4ZWJhNDRiYzI5ZjVhOWNhNTEzZmEyZDk5IiwiaCI6Im11cm11cjY0In0=";
 const FRIEND_COLORS = ["#ff5c39", "#22d3ee", "#a3e635", "#c084fc",
                        "#fbbf24", "#f472b6", "#34d399", "#60a5fa"];
 
@@ -476,18 +481,18 @@ function fmtKm(m) {
 }
 function initial(name) { return (name || "?").trim().charAt(0).toUpperCase() || "?"; }
 
-/* fetch with timeout (OSRM demo can be slow) */
-async function fetchJson(url, ms = 30000) {
+/* fetch JSON with timeout; accepts fetch options (method, headers, body) */
+async function fetchJson(url, opts = {}, ms = 30000) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(url, { signal: ctl.signal, headers: { "Accept": "application/json" } });
+    const r = await fetch(url, { signal: ctl.signal, ...opts, headers: { "Accept": "application/json", ...(opts.headers || {}) } });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return await r.json();
   } finally { clearTimeout(t); }
 }
 
-/* ---------- Nominatim (rate-limited to 1 req/s) ---------- */
+/* ---------- Geocoding (OpenRouteService/Pelias, Nominatim fallback) ---------- */
 let lastNominatim = 0;
 async function nominatim(url) {
   const wait = 1100 - (Date.now() - lastNominatim);
@@ -495,20 +500,44 @@ async function nominatim(url) {
   lastNominatim = Date.now();
   return fetchJson(url);
 }
+/* Search places -> normalized [{name, label, lat, lon}] */
 async function geocode(q) {
-  const u = `https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=${encodeURIComponent(q)}`;
-  return nominatim(u);
+  try {
+    const u = `${ORS}/pelias/v1/search?text=${encodeURIComponent(q)}&size=5&api_key=${ORS_KEY}`;
+    const d = await fetchJson(u);
+    return (d.features || []).map((f) => ({
+      name: f.properties.name || (f.properties.label || "").split(",")[0] || q,
+      label: f.properties.label || f.properties.name || "",
+      lat: f.geometry.coordinates[1],
+      lon: f.geometry.coordinates[0],
+    }));
+  } catch (e) {
+    const u = `https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=${encodeURIComponent(q)}`;
+    const d = await nominatim(u);
+    return d.map((r) => ({
+      name: (r.display_name || "").split(",")[0] || r.name || q,
+      label: r.display_name || "",
+      lat: parseFloat(r.lat),
+      lon: parseFloat(r.lon),
+    }));
+  }
 }
+/* Reverse geocode -> short human name (area-first, so a meeting point reads as
+   a place like "Brickfields" rather than an arbitrary building name). */
 async function reverseGeocode(lat, lon) {
-  const u = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`;
-  return nominatim(u);
-}
-/* Short, human name from a reverse-geocode result */
-function shortPlaceName(d) {
-  const a = d.address || {};
-  return d.name ||
-    a.suburb || a.neighbourhood || a.town || a.city || a.city_district ||
-    a.village || a.county || d.display_name || "the meeting point";
+  try {
+    const u = `${ORS}/pelias/v1/reverse?point.lon=${lon}&point.lat=${lat}&api_key=${ORS_KEY}`;
+    const d = await fetchJson(u);
+    const p = (d.features && d.features[0] && d.features[0].properties) || {};
+    return p.neighbourhood || p.borough || p.locality || p.name || p.county ||
+      p.region || (p.label || "").split(",")[0] || "the meeting point";
+  } catch (e) {
+    const u = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`;
+    const d = await nominatim(u);
+    const a = d.address || {};
+    return a.suburb || a.neighbourhood || a.town || a.city_district || a.village ||
+      a.city || d.name || a.county || d.display_name || "the meeting point";
+  }
 }
 
 /* ---------- Leaflet map ---------- */
@@ -567,7 +596,7 @@ function addFriend(name, lat, lon) {
   if (!name) {
     reverseGeocode(lat, lon).then((d) => {
       if (!f.name || f.name.startsWith("Friend ")) {
-        f.name = shortPlaceName(d);
+        f.name = d;
         m.setIcon(friendIcon(f));
         renderFriends();
         persist();
@@ -664,9 +693,9 @@ $("search").addEventListener("input", (e) => {
       if (!res.length) { box.innerHTML = `<div style="padding:10px 12px;color:var(--faint);font-size:13px">No results</div>`; }
       res.forEach((r) => {
         const b = document.createElement("button");
-        b.innerHTML = `${esc(r.display_name.split(",")[0])}<span>${esc(r.display_name)}</span>`;
+        b.innerHTML = `${esc(r.name)}<span>${esc(r.label)}</span>`;
         b.addEventListener("click", () => {
-          addFriend(r.display_name.split(",")[0], parseFloat(r.lat), parseFloat(r.lon));
+          addFriend(r.name, r.lat, r.lon);
           $("search").value = "";
           box.classList.remove("open");
           fitToFriends();
@@ -743,17 +772,8 @@ function score(distances) {
     : distances.reduce((a, b) => a + b, 0);
 }
 
-/* Ask OSRM for friend->candidate road distances and pick the best candidate. */
-async function evaluate(cands) {
-  const coords = friends.concat(cands).map((p) => `${p.lon},${p.lat}`).join(";");
-  const n = friends.length;
-  const sources = friends.map((_, i) => i).join(";");
-  const dests = cands.map((_, i) => n + i).join(";");
-  const url = `${OSRM}/table/v1/driving/${coords}?annotations=distance&sources=${sources}&destinations=${dests}`;
-  const data = await fetchJson(url);
-  if (data.code !== "Ok") throw new Error(`OSRM: ${data.code}`);
-
-  const D = data.distances; // [sources][destinations]
+/* Pick the best candidate from a distance matrix [friends][candidates]. */
+function pickBest(D, destinations, cands) {
   let bestIdx = -1, bestScore = Infinity;
   for (let j = 0; j < cands.length; j++) {
     const ds = D.map((row) => row[j]);
@@ -764,9 +784,55 @@ async function evaluate(cands) {
   if (bestIdx < 0) throw new Error("No reachable candidate");
 
   const perFriend = D.map((row) => row[bestIdx]);
-  const loc = data.destinations[bestIdx].location; // [lon, lat] snapped to road
+  const loc = destinations[bestIdx].location; // [lon, lat] snapped to road
   const snapped = loc ? { lat: loc[1], lon: loc[0] } : cands[bestIdx];
   return { winner: cands[bestIdx], snapped, perFriend, score: bestScore };
+}
+
+/* Distance matrix: OpenRouteService (preferred), OSRM demo (fallback). */
+async function evaluate(cands) {
+  try { return await evaluateORS(cands); }
+  catch (e) { return await evaluateOSRM(cands); }
+}
+
+async function evaluateORS(cands) {
+  const n = friends.length;
+  const locations = friends.concat(cands).map((p) => [p.lon, p.lat]);
+  const sources = friends.map((_, i) => String(i));
+  const dests = cands.map((_, i) => String(n + i));
+  const data = await fetchJson(`${ORS}/openrouteservice/v2/matrix/driving-car`, {
+    method: "POST",
+    headers: { "Authorization": ORS_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ locations, sources, destinations: dests, metrics: ["distance"] }),
+  });
+  return pickBest(data.distances, data.destinations, cands);
+}
+
+async function evaluateOSRM(cands) {
+  const coords = friends.concat(cands).map((p) => `${p.lon},${p.lat}`).join(";");
+  const n = friends.length;
+  const sources = friends.map((_, i) => i).join(";");
+  const dests = cands.map((_, i) => n + i).join(";");
+  const url = `${OSRM}/table/v1/driving/${coords}?annotations=distance&sources=${sources}&destinations=${dests}`;
+  const data = await fetchJson(url);
+  if (data.code !== "Ok") throw new Error(`OSRM: ${data.code}`);
+  return pickBest(data.distances, data.destinations, cands);
+}
+
+/* Route geometry a -> b: OpenRouteService (preferred), OSRM (fallback). */
+async function routeGeometry(a, b) {
+  try {
+    const u = `${ORS}/openrouteservice/v2/directions/driving-car?api_key=${ORS_KEY}&start=${a.lon},${a.lat}&end=${b.lon},${b.lat}`;
+    const d = await fetchJson(u);
+    const f = d.features && d.features[0];
+    if (f && f.geometry) return f.geometry.coordinates.map((c) => [c[1], c[0]]);
+  } catch (e) {}
+  try {
+    const u = `${OSRM}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&steps=false`;
+    const rr = await fetchJson(u);
+    if (rr.code === "Ok" && rr.routes[0]) return rr.routes[0].geometry.coordinates.map((c) => [c[1], c[0]]);
+  } catch (e) {}
+  return null;
 }
 
 /* Main compute: coarse grid -> refine around winner -> routes + result. */
@@ -804,13 +870,7 @@ async function compute() {
     status("Drawing routes…");
     const routes = [];
     for (let i = 0; i < friends.length; i++) {
-      let coords;
-      try {
-        const rr = await fetchJson(`${OSRM}/route/v1/driving/${friends[i].lon},${friends[i].lat};${meeting.lon},${meeting.lat}?overview=full&geometries=geojson&steps=false`);
-        coords = rr.code === "Ok" && rr.routes[0]
-          ? rr.routes[0].geometry.coordinates.map((c) => [c[1], c[0]])
-          : null;
-      } catch (e) { coords = null; }
+      const coords = await routeGeometry(friends[i], meeting);
       routes.push({
         color: friends[i].color,
         coords: coords || [[friends[i].lat, friends[i].lon], [meeting.lat, meeting.lon]],
@@ -823,7 +883,7 @@ async function compute() {
 
     // Reverse-geocode the meeting point for a friendly name
     let placeName = null;
-    try { placeName = shortPlaceName(await reverseGeocode(meeting.lat, meeting.lon)); }
+    try { placeName = await reverseGeocode(meeting.lat, meeting.lon); }
     catch (e) { placeName = null; }
 
     renderResult({ meeting, placeName, perFriend, road: true });
@@ -860,7 +920,7 @@ function computeFallback() {
   fitToFriends();
 
   reverseGeocode(best.lat, best.lon).then((d) => {
-    renderResult({ meeting: best, placeName: shortPlaceName(d), perFriend: bestPer, road: false });
+    renderResult({ meeting: best, placeName: d, perFriend: bestPer, road: false });
   }).catch(() => {
     renderResult({ meeting: best, placeName: null, perFriend: bestPer, road: false });
   });
