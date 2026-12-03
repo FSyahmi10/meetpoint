@@ -412,7 +412,7 @@
   <!-- Top-right corner buttons -->
   <div class="corner">
     <button id="demo">Load KL example<span class="demo-label"></span></button>
-    <button id="layers">Light map</button>
+    <button id="layers">Dark map</button>
   </div>
 
   <!-- Result card -->
@@ -469,7 +469,7 @@ let meetingMarker = null;
 let mode = "fair";           // "fair" (minimax) | "efficient" (min sum)
 let busy = false;
 let tileLayer = null;
-let useDarkTiles = true;
+let useDarkTiles = false;
 
 /* ---------- Utilities ---------- */
 const $ = (id) => document.getElementById(id);
@@ -556,7 +556,7 @@ function setTiles(dark) {
   }).addTo(map);
   map.getContainer().classList.toggle("dark-tiles", dark);
 }
-setTiles(true);
+setTiles(false);
 
 /* ---------- Markers ---------- */
 function friendIcon(f) {
