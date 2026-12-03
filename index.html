@@ -313,6 +313,14 @@
   .pf-row .nm { flex: 1; color: var(--text); }
   .pf-row .ds { color: var(--muted); font-variant-numeric: tabular-nums; }
 
+  .suggest { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .suggest-title { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); margin-bottom: 8px; }
+  .suggest-list { display: flex; flex-direction: column; gap: 7px; }
+  .sf-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+  .sf-kind { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; flex: none; }
+  .sf-name { flex: 1; color: var(--text); min-width: 0; }
+  .sf-dist { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
   .result-actions { display: flex; gap: 8px; padding: 0 18px 16px; }
   .result-actions a, .result-actions button {
     flex: 1;
@@ -432,6 +440,10 @@
         <div class="sub-stat"><div class="v" id="res-count">—</div><div class="k">Friends</div></div>
       </div>
       <div class="per-friend" id="res-per"></div>
+      <div class="suggest" id="res-suggest-wrap" style="display:none">
+        <div class="suggest-title">Nearby places to meet instead</div>
+        <div class="suggest-list" id="res-suggest"></div>
+      </div>
     </div>
     <div class="result-actions">
       <a class="gmaps" id="res-gmaps" href="#" target="_blank" rel="noopener">Open in Google Maps</a>
@@ -834,6 +846,128 @@ async function routeGeometry(a, b) {
   return null;
 }
 
+/* ---------- Hangout places (Overpass — free, no key) ---------- */
+
+/* Rough spread of the group in metres (max distance from centroid). */
+function spreadRadius() {
+  const c = centroidOf();
+  return Math.max(...friends.map((f) => haversineM(f, c)));
+}
+
+/* POST an Overpass QL query, with a 30s timeout. */
+async function overpass(query, url) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 30000);
+  try {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "data=" + encodeURIComponent(query),
+      signal: ctl.signal,
+    });
+    if (!resp.ok) throw new Error(`Overpass HTTP ${resp.status}`);
+    return await resp.json();
+  } finally { clearTimeout(t); }
+}
+
+/* Category name (from ORS POI) -> app kind. */
+function mapKind(cn) {
+  if (!cn) return "spot";
+  if (["restaurant", "fast_food", "food_court", "bbq", "biergarten", "ice_cream"].includes(cn)) return "restaurant";
+  if (cn === "cafe" || cn === "café") return "cafe";
+  if (cn === "bar" || cn === "pub") return "bar";
+  if (cn === "mall" || cn === "marketplace") return "mall";
+  return "spot";
+}
+
+/* Query OpenRouteService's POI service (uses the existing ORS key). */
+async function orsPOIs(center, buffer, filters) {
+  const data = await fetchJson(`${ORS}/openpoiservice/v0/pois`, {
+    method: "POST",
+    headers: { "Authorization": ORS_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      request: "pois",
+      geometry: { geojson: { type: "Point", coordinates: [center.lon, center.lat] }, buffer },
+      filters,
+      limit: 20,
+      sortby: "distance",
+    }),
+  });
+  return data.features || [];
+}
+
+/* Find real hangout places (restaurant/café/bar/mall) near a point.
+   Primary: OpenRouteService POI service. Fallback: Overpass (free OSM). */
+async function findHangouts(center) {
+  const buffer = 2000; // ORS POI buffer cap
+  const seen = new Set();
+  const pois = [];
+  const add = (features) => {
+    for (const f of features) {
+      const name = (f.properties.osm_tags || {}).name;
+      if (!name) continue;
+      const cat = Object.values(f.properties.category_ids || {})[0] || {};
+      const [lon, lat] = f.geometry.coordinates;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pois.push({ name, kind: mapKind(cat.category_name), lat, lon });
+    }
+  };
+
+  try {
+    add(await orsPOIs(center, buffer, { category_group_ids: [560] })); // food & drink
+    try { add(await orsPOIs(center, buffer, { category_ids: [492] })); } catch (e) {} // malls
+    if (pois.length) return pois;
+  } catch (e) {
+    console.warn("ORS POI search failed — trying Overpass", e);
+  }
+  return findHangoutsOverpass(center);
+}
+
+/* Overpass fallback (free OSM, no key) — used only if ORS POI is down. */
+async function findHangoutsOverpass(center) {
+  const radius = Math.round(Math.min(5000, Math.max(1500, spreadRadius() * 0.4)));
+  const q = `[out:json][timeout:25];
+(
+  node["amenity"~"^(restaurant|cafe|fast_food|food_court|bar|pub)$"](around:${radius},${center.lat},${center.lon});
+  way["amenity"~"^(restaurant|cafe|fast_food|food_court|bar|pub)$"](around:${radius},${center.lat},${center.lon});
+  node["shop"~"^(mall|shopping_centre)$"](around:${radius},${center.lat},${center.lon});
+  way["shop"~"^(mall|shopping_centre)$"](around:${radius},${center.lat},${center.lon});
+);
+out center 25;`;
+
+  let data;
+  try { data = await overpass(q, "https://overpass-api.de/api/interpreter"); }
+  catch (e) { data = await overpass(q, "https://overpass.kumi.systems/api/interpreter"); }
+
+  const seen = new Set();
+  const pois = [];
+  for (const el of data.elements || []) {
+    const t = el.tags || {};
+    const name = t.name || t["name:en"];
+    if (!name) continue;
+    const lat = el.lat != null ? el.lat : (el.center && el.center.lat);
+    const lon = el.lon != null ? el.lon : (el.center && el.center.lon);
+    if (lat == null || lon == null) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const a = t.amenity;
+    const kind =
+      (a === "restaurant" || a === "fast_food" || a === "food_court") ? "restaurant" :
+      a === "cafe" ? "cafe" :
+      (a === "bar" || a === "pub") ? "bar" :
+      (t.shop === "mall" || t.shop === "shopping_centre") ? "mall" : "park";
+    pois.push({ name, kind, lat, lon });
+  }
+  return pois;
+}
+
+function kindLabel(k) {
+  return { restaurant: "Restaurant", cafe: "Café", bar: "Bar", mall: "Mall", park: "Park", spot: "Spot" }[k] || "Spot";
+}
+
 /* Main compute: coarse grid -> refine around winner -> routes + result. */
 async function compute() {
   if (busy) return;
@@ -862,8 +996,30 @@ async function compute() {
     cands2.push({ lat: r1.winner.lat, lon: r1.winner.lon });
     const r2 = await evaluate(cands2);
 
-    const meeting = r2.snapped;
-    const perFriend = r2.perFriend;
+    let meeting = r2.snapped;
+    let perFriend = r2.perFriend;
+    let placeName = null;
+    let suggestions = [];
+
+    // The optimal road point may land on a highway. Find a real place to
+    // hang out (restaurant / café / mall / park) near it instead.
+    status("Finding a place to hang out…");
+    try {
+      const hangouts = await findHangouts(meeting);
+      if (hangouts.length) {
+        const best = await evaluate(hangouts); // same fair/efficient scoring
+        meeting = { lat: best.winner.lat, lon: best.winner.lon };
+        perFriend = best.perFriend;
+        placeName = best.winner.name;
+        suggestions = hangouts
+          .filter((p) => p !== best.winner && (p.kind === "restaurant" || p.kind === "cafe" || p.kind === "bar"))
+          .map((p) => ({ ...p, distM: Math.round(haversineM(meeting, p)) }))
+          .sort((a, b) => a.distM - b.distM)
+          .slice(0, 5);
+      }
+    } catch (e) {
+      console.warn("Hangout search failed — using road point", e);
+    }
 
     // Routes from each friend to the meeting point
     status("Drawing routes…");
@@ -880,12 +1036,13 @@ async function compute() {
     placeMeeting(meeting);
     fitToFriends();
 
-    // Reverse-geocode the meeting point for a friendly name
-    let placeName = null;
-    try { placeName = await reverseGeocode(meeting.lat, meeting.lon); }
-    catch (e) { placeName = null; }
+    // Name the meeting point (hangout name wins; reverse-geocode as fallback)
+    if (!placeName) {
+      try { placeName = await reverseGeocode(meeting.lat, meeting.lon); }
+      catch (e) { placeName = null; }
+    }
 
-    renderResult({ meeting, placeName, perFriend, road: true });
+    renderResult({ meeting, placeName, perFriend, road: true, suggestions });
     status(null);
   } catch (err) {
     console.warn("Road API unavailable — using straight-line fallback", err);
@@ -956,7 +1113,7 @@ function placeMeeting(p) {
 }
 
 /* ---------- Result card ---------- */
-function renderResult({ meeting, placeName, perFriend, road }) {
+function renderResult({ meeting, placeName, perFriend, road, suggestions }) {
   const total = perFriend.reduce((a, b) => a + b, 0);
   const maxD = Math.max(...perFriend);
 
@@ -976,6 +1133,20 @@ function renderResult({ meeting, placeName, perFriend, road }) {
                      <span class="ds">${fmtKm(perFriend[i])}</span>`;
     list.appendChild(row);
   });
+
+  // Nearby food/drink suggestions
+  const suggWrap = $("res-suggest-wrap");
+  if (suggestions && suggestions.length) {
+    $("res-suggest").innerHTML = suggestions.map((s) => `
+      <div class="sf-row">
+        <span class="sf-kind">${kindLabel(s.kind)}</span>
+        <span class="sf-name">${esc(s.name)}</span>
+        <span class="sf-dist">${fmtKm(s.distM)}</span>
+      </div>`).join("");
+    suggWrap.style.display = "block";
+  } else {
+    suggWrap.style.display = "none";
+  }
 
   $("res-gmaps").href = `https://www.google.com/maps/search/?api=1&query=${meeting.lat},${meeting.lon}`;
   $("result").classList.add("show");
