@@ -55,6 +55,9 @@
   }
 
   #map { position: absolute; inset: 0; background: #0d1016; z-index: 0; }
+  /* Dark mode: invert OSM's light tiles via CSS (keeps markers/routes vivid,
+     which live in a separate pane unaffected by this filter). */
+  #map.dark-tiles .leaflet-tile { filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%); }
 
   /* ---------- Map controls (restyle to dark) ---------- */
   .leaflet-control-zoom a {
@@ -545,12 +548,13 @@ const map = L.map("map", { zoomControl: true, attributionControl: true }).setVie
 
 function setTiles(dark) {
   if (tileLayer) map.removeLayer(tileLayer);
-  const host = dark ? "dark_all" : "light_all";
-  tileLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${host}/{z}/{x}/{y}{r}.png`, {
+  // OpenStreetMap's own tiles — free, no API key, and the most reliably
+  // reachable basemap. Dark mode is a CSS filter (see #map.dark-tiles).
+  tileLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: "abcd",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
+  map.getContainer().classList.toggle("dark-tiles", dark);
 }
 setTiles(true);
 
