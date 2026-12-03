@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Meetpoint — find a fair meeting spot for your group</title>
+
+<!-- Leaflet (map) -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- Display typeface -->
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+<style>
+  :root {
+    --bg: #0a0c10;
+    --panel: rgba(15, 18, 24, 0.88);
+    --panel-solid: #0f1218;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #eef1f6;
+    --muted: #9aa3b2;
+    --faint: #5c6675;
+    --accent: #ff5c39;
+    --accent-soft: rgba(255, 92, 57, 0.16);
+    --radius: 16px;
+    --radius-sm: 10px;
+    --shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    --font: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    font-family: var(--font);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* The app fills the viewport (full-screen in a browser); min-height keeps
+     it usable inside a small preview frame. */
+  #app {
+    position: relative;
+    width: 100%;
+    height: 100vh;
+    min-height: 640px;
+    overflow: hidden;
+  }
+
+  #map { position: absolute; inset: 0; background: #0d1016; z-index: 0; }
+
+  /* ---------- Map controls (restyle to dark) ---------- */
+  .leaflet-control-zoom a {
+    background: var(--panel-solid) !important;
+    color: var(--text) !important;
+    border-color: var(--border) !important;
+  }
+  .leaflet-control-zoom a:hover { background: #1a1f2a !important; }
+  .leaflet-control-attribution {
+    background: rgba(10, 12, 16, 0.7) !important;
+    color: var(--faint) !important;
+    font-size: 10px !important;
+  }
+  .leaflet-control-attribution a { color: var(--muted) !important; }
+
+  /* ---------- Friend pin ---------- */
+  .pin { position: relative; display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+  .pin-dot {
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    background: var(--c);
+    color: #0a0c10;
+    font-weight: 700;
+    font-size: 14px;
+    display: grid; place-items: center;
+    border: 2px solid rgba(255,255,255,0.85);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 28%, transparent),
+                0 2px 10px rgba(0,0,0,0.5);
+  }
+  .pin-label {
+    margin-top: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(10,12,16,0.85);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  /* ---------- Meeting point ---------- */
+  .meet { position: relative; width: 34px; height: 34px; pointer-events: none; }
+  .meet-core {
+    position: absolute; inset: 11px;
+    background: var(--accent);
+    border-radius: 50%;
+    box-shadow: 0 0 14px var(--accent), 0 0 4px var(--accent);
+  }
+  .meet-ring {
+    position: absolute; inset: 0;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    animation: pulse 1.8s ease-out infinite;
+  }
+  @keyframes pulse {
+    0%   { transform: scale(0.5); opacity: 0.9; }
+    70%  { transform: scale(1.9); opacity: 0; }
+    100% { transform: scale(1.9); opacity: 0; }
+  }
+
+  /* ---------- Left control panel ---------- */
+  .panel {
+    position: absolute;
+    top: 16px; left: 16px;
+    width: 340px;
+    max-height: calc(100% - 32px);
+    display: flex; flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    overflow: hidden;
+    z-index: 500;
+  }
+  .panel-head { padding: 18px 18px 14px; border-bottom: 1px solid var(--border); }
+  .brand { display: flex; align-items: baseline; gap: 8px; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .brand p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+
+  .panel-body { padding: 14px 18px; overflow-y: auto; }
+
+  /* search */
+  .search { position: relative; }
+  .search input {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 14px;
+    outline: none;
+  }
+  .search input:focus { border-color: var(--border-strong); background: rgba(255,255,255,0.06); }
+  .search input::placeholder { color: var(--faint); }
+  .search-results {
+    position: absolute;
+    top: calc(100% + 6px); left: 0; right: 0;
+    background: var(--panel-solid);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    z-index: 600;
+    display: none;
+  }
+  .search-results.open { display: block; }
+  .search-results button {
+    display: block; width: 100%;
+    padding: 10px 12px;
+    background: none; border: none; border-bottom: 1px solid var(--border);
+    color: var(--text); text-align: left; cursor: pointer; font-family: inherit;
+    font-size: 13px;
+  }
+  .search-results button:last-child { border-bottom: none; }
+  .search-results button:hover { background: rgba(255,255,255,0.06); }
+  .search-results button span { color: var(--muted); font-size: 11.5px; display: block; margin-top: 1px; }
+
+  /* friends list */
+  .friends-title {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 16px 0 8px;
+    font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint);
+  }
+  .friends-list { display: flex; flex-direction: column; gap: 8px; }
+  .friend-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: rgba(255,255,255,0.03);
+  }
+  .friend-swatch { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .friend-name {
+    flex: 1; min-width: 0;
+    background: none; border: none; border-bottom: 1px solid transparent;
+    color: var(--text); font-family: inherit; font-size: 14px; font-weight: 500;
+    outline: none; padding: 2px 0;
+  }
+  .friend-name:focus { border-bottom-color: var(--border-strong); }
+  .friend-coord { font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .friend-remove {
+    width: 26px; height: 26px; flex: none;
+    border-radius: 8px; border: none; background: none;
+    color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1;
+  }
+  .friend-remove:hover { background: rgba(255,92,57,0.14); color: var(--accent); }
+  .empty-note { font-size: 13px; color: var(--faint); line-height: 1.5; padding: 4px 2px; }
+
+  /* mode toggle */
+  .mode {
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 4px; padding: 4px;
+    margin-top: 16px;
+    background: rgba(255,255,255,0.04);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .mode button {
+    padding: 9px 6px;
+    border: none; border-radius: 8px;
+    background: none; color: var(--muted);
+    font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .mode button.active { background: var(--accent); color: #1a0a05; }
+  .mode-hint { margin: 8px 2px 0; font-size: 11.5px; color: var(--faint); line-height: 1.4; }
+
+  /* CTA */
+  .cta {
+    width: 100%;
+    margin-top: 14px;
+    padding: 14px;
+    border: none; border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: #1a0a05;
+    font-family: inherit; font-size: 15px; font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.08s ease, filter 0.15s ease;
+  }
+  .cta:hover:not(:disabled) { filter: brightness(1.06); }
+  .cta:active:not(:disabled) { transform: translateY(1px); }
+  .cta:disabled { opacity: 0.55; cursor: default; }
+  .cta .spin {
+    display: inline-block; width: 14px; height: 14px;
+    border: 2px solid rgba(26,10,5,0.35); border-top-color: #1a0a05;
+    border-radius: 50%; vertical-align: -2px; margin-right: 8px;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .status {
+    min-height: 18px; margin-top: 10px;
+    font-size: 12.5px; color: var(--muted); text-align: center;
+  }
+
+  /* ---------- Top-right corner buttons ---------- */
+  .corner {
+    position: absolute; top: 16px; right: 16px;
+    display: flex; gap: 8px; z-index: 500;
+  }
+  .corner button {
+    padding: 9px 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    backdrop-filter: blur(10px);
+    color: var(--text);
+    font-family: inherit; font-size: 12.5px; font-weight: 600;
+    cursor: pointer;
+  }
+  .corner button:hover { border-color: var(--border-strong); background: #1a1f2a; }
+
+  /* ---------- Result card ---------- */
+  .result {
+    position: absolute;
+    left: 50%; bottom: 20px;
+    transform: translateX(-50%);
+    width: min(560px, calc(100% - 32px));
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    z-index: 520;
+    display: none;
+    overflow: hidden;
+  }
+  .result.show { display: block; animation: rise 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  @keyframes rise { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+  .result-head { padding: 16px 18px 12px; border-bottom: 1px solid var(--border); }
+  .result-eyebrow { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
+  .result-name { font-size: 18px; font-weight: 700; margin-top: 2px; line-height: 1.3; }
+
+  .result-body { padding: 14px 18px; }
+  .hero-stat { display: flex; align-items: baseline; gap: 8px; }
+  .hero-stat .val { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+  .hero-stat .lbl { font-size: 13px; color: var(--muted); max-width: 200px; line-height: 1.3; }
+
+  .sub-stats { display: flex; gap: 24px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .sub-stat .v { font-size: 16px; font-weight: 700; }
+  .sub-stat .k { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.06em; }
+
+  .per-friend { margin-top: 14px; display: flex; flex-direction: column; gap: 7px; }
+  .pf-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+  .pf-row .sw { width: 10px; height: 10px; border-radius: 50%; }
+  .pf-row .nm { flex: 1; color: var(--text); }
+  .pf-row .ds { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .result-actions { display: flex; gap: 8px; padding: 0 18px 16px; }
+  .result-actions a, .result-actions button {
+    flex: 1;
+    padding: 10px;
+    border-radius: var(--radius-sm);
+    font-family: inherit; font-size: 13px; font-weight: 600;
+    text-align: center; cursor: pointer; text-decoration: none;
+  }
+  .gmaps { border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text); }
+  .gmaps:hover { background: rgba(255,255,255,0.08); }
+  .share { border: none; background: var(--accent); color: #1a0a05; }
+
+  /* ---------- Toast ---------- */
+  .toast {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    padding: 10px 16px;
+    background: var(--panel-solid);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 13px;
+    z-index: 900;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s ease;
+    max-width: calc(100% - 32px);
+    text-align: center;
+  }
+  .toast.show { opacity: 1; }
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 720px) {
+    .panel {
+      top: auto; left: 12px; right: 12px; bottom: 12px;
+      width: auto;
+      max-height: 46vh;
+    }
+    .panel-head { padding: 14px 16px 10px; }
+    .brand h1 { font-size: 17px; }
+    .panel-body { padding: 12px 16px; }
+    .corner { top: 12px; right: 12px; }
+    .corner .demo-label { display: none; }
+    .result { bottom: 12px; width: calc(100% - 24px); }
+    .hero-stat .val { font-size: 28px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="map"></div>
+
+  <!-- Left control panel -->
+  <aside class="panel">
+    <div class="panel-head">
+      <div class="brand">
+        <span class="dot"></span>
+        <div>
+          <h1>Meetpoint</h1>
+          <p>The fair meeting spot for your group — found on real roads, not as-the-crow-flies.</p>
+        </div>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="search">
+        <input id="search" type="text" placeholder="Search a place or address…" autocomplete="off" />
+        <div class="search-results" id="results"></div>
+      </div>
+
+      <div class="friends-title">
+        <span>Friends</span>
+        <span id="count">0 added</span>
+      </div>
+      <div class="friends-list" id="friends"></div>
+      <div class="empty-note" id="empty">
+        Add 2+ friends, then pick a goal.<br />
+        Tip: click anywhere on the map to drop a pin.
+      </div>
+
+      <div class="mode">
+        <button id="mode-fair" class="active">Fair</button>
+        <button id="mode-eff">Efficient</button>
+      </div>
+      <div class="mode-hint" id="mode-hint">
+        Fair minimises the longest trip — nobody is left travelling far.
+      </div>
+
+      <button class="cta" id="go">
+        <span class="spin" style="display:none" id="spinner"></span>
+        <span id="go-label">Find meeting point</span>
+      </button>
+      <div class="status" id="status"></div>
+    </div>
+  </aside>
+
+  <!-- Top-right corner buttons -->
+  <div class="corner">
+    <button id="demo">Load KL example<span class="demo-label"></span></button>
+    <button id="layers">Light map</button>
+  </div>
+
+  <!-- Result card -->
+  <div class="result" id="result">
+    <div class="result-head">
+      <div class="result-eyebrow">Meeting point</div>
+      <div class="result-name" id="res-name">—</div>
+    </div>
+    <div class="result-body">
+      <div class="hero-stat">
+        <span class="val" id="res-max">—</span>
+        <span class="lbl">is the longest anyone has to travel</span>
+      </div>
+      <div class="sub-stats">
+        <div class="sub-stat"><div class="v" id="res-total">—</div><div class="k">Total travel</div></div>
+        <div class="sub-stat"><div class="v" id="res-avg">—</div><div class="k">Avg per friend</div></div>
+        <div class="sub-stat"><div class="v" id="res-count">—</div><div class="k">Friends</div></div>
+      </div>
+      <div class="per-friend" id="res-per"></div>
+    </div>
+    <div class="result-actions">
+      <a class="gmaps" id="res-gmaps" href="#" target="_blank" rel="noopener">Open in Google Maps</a>
+      <button class="share" id="res-share">Copy invite link</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+"use strict";
+
+/* =========================================================================
+ * Meetpoint — fair meeting-point finder
+ * Geocoding:  Nominatim (OSM)   — free, no key, 1 req/s limit
+ * Road net:   OSRM public demo  — distance matrix + route geometry
+ * Fallback:   straight-line (haversine) if the road API is unavailable.
+ * ========================================================================= */
+
+const OSRM = "https://router.project-osrm.org";
+const FRIEND_COLORS = ["#ff5c39", "#22d3ee", "#a3e635", "#c084fc",
+                       "#fbbf24", "#f472b6", "#34d399", "#60a5fa"];
+
+/* ---------- State ---------- */
+let friends = [];            // [{id, name, lat, lon, color}]
+let markers = {};            // id -> L.marker
+let routeLayers = [];        // leaflet polylines
+let meetingMarker = null;
+let mode = "fair";           // "fair" (minimax) | "efficient" (min sum)
+let busy = false;
+let tileLayer = null;
+let useDarkTiles = true;
+
+/* ---------- Utilities ---------- */
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function fmtKm(m) {
+  if (m == null) return "—";
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+}
+function initial(name) { return (name || "?").trim().charAt(0).toUpperCase() || "?"; }
+
+/* fetch with timeout (OSRM demo can be slow) */
+async function fetchJson(url, ms = 30000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { "Accept": "application/json" } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+/* ---------- Nominatim (rate-limited to 1 req/s) ---------- */
+let lastNominatim = 0;
+async function nominatim(url) {
+  const wait = 1100 - (Date.now() - lastNominatim);
+  if (wait > 0) await sleep(wait);
+  lastNominatim = Date.now();
+  return fetchJson(url);
+}
+async function geocode(q) {
+  const u = `https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=${encodeURIComponent(q)}`;
+  return nominatim(u);
+}
+async function reverseGeocode(lat, lon) {
+  const u = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`;
+  return nominatim(u);
+}
+/* Short, human name from a reverse-geocode result */
+function shortPlaceName(d) {
+  const a = d.address || {};
+  return d.name ||
+    a.suburb || a.neighbourhood || a.town || a.city || a.city_district ||
+    a.village || a.county || d.display_name || "the meeting point";
+}
+
+/* ---------- Leaflet map ---------- */
+const map = L.map("map", { zoomControl: true, attributionControl: true }).setView([3.139, 101.687], 11);
+
+function setTiles(dark) {
+  if (tileLayer) map.removeLayer(tileLayer);
+  const host = dark ? "dark_all" : "light_all";
+  tileLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${host}/{z}/{x}/{y}{r}.png`, {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    subdomains: "abcd",
+  }).addTo(map);
+}
+setTiles(true);
+
+/* ---------- Markers ---------- */
+function friendIcon(f) {
+  return L.divIcon({
+    className: "",
+    html: `<div class="pin" style="--c:${f.color}">
+             <span class="pin-dot">${esc(initial(f.name))}</span>
+             <span class="pin-label">${esc(f.name)}</span>
+           </div>`,
+    iconSize: [0, 0],
+    iconAnchor: [16, 16],
+  });
+}
+function meetingIcon() {
+  return L.divIcon({
+    className: "",
+    html: `<div class="meet"><span class="meet-ring"></span><span class="meet-core"></span></div>`,
+    iconSize: [0, 0],
+    iconAnchor: [17, 17],
+  });
+}
+
+/* ---------- Friend management ---------- */
+function addFriend(name, lat, lon) {
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const color = FRIEND_COLORS[friends.length % FRIEND_COLORS.length];
+  const f = { id, name: name || `Friend ${friends.length + 1}`, lat, lon, color };
+  friends.push(f);
+
+  const m = L.marker([lat, lon], { icon: friendIcon(f), draggable: true }).addTo(map);
+  m.on("dragend", () => {
+    const p = m.getLatLng();
+    f.lat = p.lat; f.lon = p.lng;
+    clearResult();
+    renderFriends();
+    persist();
+  });
+  markers[id] = m;
+
+  // Name the pin from the nearest place (best-effort, throttled)
+  if (!name) {
+    reverseGeocode(lat, lon).then((d) => {
+      if (!f.name || f.name.startsWith("Friend ")) {
+        f.name = shortPlaceName(d);
+        m.setIcon(friendIcon(f));
+        renderFriends();
+        persist();
+      }
+    }).catch(() => {});
+  }
+
+  clearResult();
+  renderFriends();
+  persist();
+}
+
+function removeFriend(id) {
+  const i = friends.findIndex((f) => f.id === id);
+  if (i < 0) return;
+  friends.splice(i, 1);
+  if (markers[id]) { map.removeLayer(markers[id]); delete markers[id]; }
+  // Re-colour the rest so palette stays tidy
+  friends.forEach((f, idx) => {
+    f.color = FRIEND_COLORS[idx % FRIEND_COLORS.length];
+    if (markers[f.id]) markers[f.id].setIcon(friendIcon(f));
+  });
+  clearResult();
+  renderFriends();
+  persist();
+}
+
+function clearResult() {
+  routeLayers.forEach((l) => map.removeLayer(l));
+  routeLayers = [];
+  if (meetingMarker) { map.removeLayer(meetingMarker); meetingMarker = null; }
+  $("result").classList.remove("show");
+}
+
+function fitToFriends() {
+  if (friends.length === 0) return;
+  if (friends.length === 1) { map.setView([friends[0].lat, friends[0].lon], 14); return; }
+  map.fitBounds(L.latLngBounds(friends.map((f) => [f.lat, f.lon])), { padding: [80, 80] });
+}
+
+/* ---------- Rendering ---------- */
+function renderFriends() {
+  const list = $("friends");
+  list.innerHTML = "";
+  friends.forEach((f) => {
+    const row = document.createElement("div");
+    row.className = "friend-row";
+    row.innerHTML = `
+      <span class="friend-swatch" style="background:${f.color}"></span>
+      <input class="friend-name" value="${esc(f.name)}" spellcheck="false" />
+      <span class="friend-coord">${f.lat.toFixed(3)}, ${f.lon.toFixed(3)}</span>
+      <button class="friend-remove" title="Remove">×</button>`;
+    row.querySelector(".friend-name").addEventListener("change", (e) => {
+      f.name = e.target.value.trim() || f.name;
+      markers[f.id].setIcon(friendIcon(f));
+      renderFriends();
+      persist();
+    });
+    row.querySelector(".friend-remove").addEventListener("click", () => removeFriend(f.id));
+    list.appendChild(row);
+  });
+  $("count").textContent = `${friends.length} added`;
+  $("empty").style.display = friends.length ? "none" : "block";
+  $("go").disabled = friends.length < 2;
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function setBusy(b) {
+  busy = b;
+  $("spinner").style.display = b ? "inline-block" : "none";
+  $("go").disabled = b || friends.length < 2;
+  $("go-label").textContent = b ? "Searching roads…" : "Find meeting point";
+}
+function status(msg) { $("status").textContent = msg || ""; }
+
+/* ---------- Search (autocomplete) ---------- */
+let searchTimer = null;
+$("search").addEventListener("input", (e) => {
+  const q = e.target.value.trim();
+  clearTimeout(searchTimer);
+  if (q.length < 3) { $("results").classList.remove("open"); return; }
+  searchTimer = setTimeout(async () => {
+    try {
+      const res = await geocode(q);
+      const box = $("results");
+      box.innerHTML = "";
+      if (!res.length) { box.innerHTML = `<div style="padding:10px 12px;color:var(--faint);font-size:13px">No results</div>`; }
+      res.forEach((r) => {
+        const b = document.createElement("button");
+        b.innerHTML = `${esc(r.display_name.split(",")[0])}<span>${esc(r.display_name)}</span>`;
+        b.addEventListener("click", () => {
+          addFriend(r.display_name.split(",")[0], parseFloat(r.lat), parseFloat(r.lon));
+          $("search").value = "";
+          box.classList.remove("open");
+          fitToFriends();
+        });
+        box.appendChild(b);
+      });
+      box.classList.add("open");
+    } catch (err) {
+      console.warn("geocode failed", err);
+      toast("Search unavailable right now");
+    }
+  }, 350);
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".search")) $("results").classList.remove("open");
+});
+
+/* ---------- Map click to drop a friend ---------- */
+map.on("click", (e) => {
+  if (busy) return;
+  addFriend(null, e.latlng.lat, e.latlng.lng);
+});
+
+/* ---------- Mode toggle ---------- */
+$("mode-fair").addEventListener("click", () => setMode("fair"));
+$("mode-eff").addEventListener("click", () => setMode("efficient"));
+$("go").addEventListener("click", compute);
+function setMode(m) {
+  mode = m;
+  $("mode-fair").classList.toggle("active", m === "fair");
+  $("mode-eff").classList.toggle("active", m === "efficient");
+  $("mode-hint").textContent = m === "fair"
+    ? "Fair minimises the longest trip — nobody is left travelling far."
+    : "Efficient minimises total travel — best for the group as a whole.";
+  if (meetingMarker) clearResult(); // stale result
+}
+
+/* =========================================================================
+ * Core: find the meeting point on the real road network
+ * ========================================================================= */
+
+/* Distance between two lat/lon points in metres (Haversine). */
+function haversineM(a, b) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+  const s = Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(s));
+}
+
+/* Bounding box of the friends, padded, with grid cell size for G subdivisions. */
+function boundsOf(pad, G) {
+  const lats = friends.map((f) => f.lat), lons = friends.map((f) => f.lon);
+  const s = Math.min(...lats), n = Math.max(...lats);
+  const w = Math.min(...lons), e = Math.max(...lons);
+  const plat = (n - s) * pad || 0.012, plon = (e - w) * pad || 0.012;
+  const S = s - plat, N = n + plat, W = w - plon, E = e + plon;
+  return { s: S, n: N, w: W, e: E, cellLat: (N - S) / G, cellLon: (E - W) / G };
+}
+function gridCandidates(b, G) {
+  const out = [];
+  for (let i = 0; i <= G; i++) for (let j = 0; j <= G; j++)
+    out.push({ lat: b.s + b.cellLat * i, lon: b.w + b.cellLon * j });
+  return out;
+}
+function centroidOf() {
+  return { lat: avg(friends.map((f) => f.lat)), lon: avg(friends.map((f) => f.lon)) };
+}
+
+/* Score a candidate by per-friend distances (metres), given the current mode. */
+function score(distances) {
+  return mode === "fair"
+    ? Math.max(...distances)
+    : distances.reduce((a, b) => a + b, 0);
+}
+
+/* Ask OSRM for friend->candidate road distances and pick the best candidate. */
+async function evaluate(cands) {
+  const coords = friends.concat(cands).map((p) => `${p.lon},${p.lat}`).join(";");
+  const n = friends.length;
+  const sources = friends.map((_, i) => i).join(";");
+  const dests = cands.map((_, i) => n + i).join(";");
+  const url = `${OSRM}/table/v1/driving/${coords}?annotations=distance&sources=${sources}&destinations=${dests}`;
+  const data = await fetchJson(url);
+  if (data.code !== "Ok") throw new Error(`OSRM: ${data.code}`);
+
+  const D = data.distances; // [sources][destinations]
+  let bestIdx = -1, bestScore = Infinity;
+  for (let j = 0; j < cands.length; j++) {
+    const ds = D.map((row) => row[j]);
+    if (ds.some((d) => d == null)) continue; // candidate unreachable by someone
+    const sc = score(ds);
+    if (sc < bestScore) { bestScore = sc; bestIdx = j; }
+  }
+  if (bestIdx < 0) throw new Error("No reachable candidate");
+
+  const perFriend = D.map((row) => row[bestIdx]);
+  const loc = data.destinations[bestIdx].location; // [lon, lat] snapped to road
+  const snapped = loc ? { lat: loc[1], lon: loc[0] } : cands[bestIdx];
+  return { winner: cands[bestIdx], snapped, perFriend, score: bestScore };
+}
+
+/* Main compute: coarse grid -> refine around winner -> routes + result. */
+async function compute() {
+  if (busy) return;
+  if (friends.length < 2) { toast("Add at least two friends"); return; }
+  setBusy(true);
+  clearResult();
+  status("Querying road distances…");
+
+  try {
+    // Pass 1 — coarse grid over the friends' area
+    const G = 5;
+    const b1 = boundsOf(0.2, G);
+    let cands1 = gridCandidates(b1, G);
+    cands1.push(centroidOf());
+    friends.forEach((f) => cands1.push({ lat: f.lat, lon: f.lon }));
+    const r1 = await evaluate(cands1);
+
+    // Pass 2 — fine grid around the coarse winner
+    status("Refining around the best spot…");
+    const b2 = {
+      s: r1.winner.lat - b1.cellLat, n: r1.winner.lat + b1.cellLat,
+      w: r1.winner.lon - b1.cellLon, e: r1.winner.lon + b1.cellLon,
+      cellLat: (2 * b1.cellLat) / G, cellLon: (2 * b1.cellLon) / G,
+    };
+    let cands2 = gridCandidates(b2, G);
+    cands2.push({ lat: r1.winner.lat, lon: r1.winner.lon });
+    const r2 = await evaluate(cands2);
+
+    const meeting = r2.snapped;
+    const perFriend = r2.perFriend;
+
+    // Routes from each friend to the meeting point
+    status("Drawing routes…");
+    const routes = [];
+    for (let i = 0; i < friends.length; i++) {
+      let coords;
+      try {
+        const rr = await fetchJson(`${OSRM}/route/v1/driving/${friends[i].lon},${friends[i].lat};${meeting.lon},${meeting.lat}?overview=full&geometries=geojson&steps=false`);
+        coords = rr.code === "Ok" && rr.routes[0]
+          ? rr.routes[0].geometry.coordinates.map((c) => [c[1], c[0]])
+          : null;
+      } catch (e) { coords = null; }
+      routes.push({
+        color: friends[i].color,
+        coords: coords || [[friends[i].lat, friends[i].lon], [meeting.lat, meeting.lon]],
+      });
+    }
+
+    drawRoutes(routes);
+    placeMeeting(meeting);
+    fitToFriends();
+
+    // Reverse-geocode the meeting point for a friendly name
+    let placeName = null;
+    try { placeName = shortPlaceName(await reverseGeocode(meeting.lat, meeting.lon)); }
+    catch (e) { placeName = null; }
+
+    renderResult({ meeting, placeName, perFriend, road: true });
+    status(null);
+  } catch (err) {
+    console.warn("Road API unavailable — using straight-line fallback", err);
+    toast("Road network unavailable — using straight-line");
+    computeFallback();
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* Straight-line fallback: same minimax logic, but on haversine distances. */
+function computeFallback() {
+  const G = 7;
+  const b = boundsOf(0.2, G);
+  let cands = gridCandidates(b, G);
+  cands.push(centroidOf());
+  friends.forEach((f) => cands.push({ lat: f.lat, lon: f.lon }));
+
+  let best = null, bestScore = Infinity, bestPer = null;
+  for (const c of cands) {
+    const ds = friends.map((f) => haversineM(f, c));
+    const sc = score(ds);
+    if (sc < bestScore) { bestScore = sc; best = c; bestPer = ds; }
+  }
+
+  placeMeeting(best);
+  drawRoutes(friends.map((f) => ({
+    color: f.color,
+    coords: [[f.lat, f.lon], [best.lat, best.lon]],
+  })));
+  fitToFriends();
+
+  reverseGeocode(best.lat, best.lon).then((d) => {
+    renderResult({ meeting: best, placeName: shortPlaceName(d), perFriend: bestPer, road: false });
+  }).catch(() => {
+    renderResult({ meeting: best, placeName: null, perFriend: bestPer, road: false });
+  });
+  status(null);
+}
+
+/* ---------- Map drawing ---------- */
+function drawRoutes(routes) {
+  routeLayers.forEach((l) => map.removeLayer(l));
+  routeLayers = [];
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  routes.forEach((rt) => {
+    // Halo (soft glow) + core line
+    const halo = L.polyline(rt.coords, { color: rt.color, weight: 8, opacity: 0.14, lineCap: "round" });
+    const core = L.polyline(rt.coords, { color: rt.color, weight: 3.5, opacity: 0.95, lineCap: "round" });
+    halo.addTo(map); core.addTo(map);
+    routeLayers.push(halo, core);
+
+    if (reduced) return;
+    // Animate: grow the core line from friend -> meeting point
+    const steps = 60; let i = 1;
+    const frame = () => {
+      core.setLatLngs(rt.coords.slice(0, Math.max(2, Math.round(rt.coords.length * i / steps))));
+      if (++i <= steps) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+function placeMeeting(p) {
+  if (meetingMarker) map.removeLayer(meetingMarker);
+  meetingMarker = L.marker([p.lat, p.lon], { icon: meetingIcon(), interactive: false }).addTo(map);
+}
+
+/* ---------- Result card ---------- */
+function renderResult({ meeting, placeName, perFriend, road }) {
+  const total = perFriend.reduce((a, b) => a + b, 0);
+  const maxD = Math.max(...perFriend);
+
+  $("res-name").textContent = placeName || `${meeting.lat.toFixed(4)}, ${meeting.lon.toFixed(4)}`;
+  $("res-max").textContent = fmtKm(maxD);
+  $("res-total").textContent = fmtKm(total);
+  $("res-avg").textContent = fmtKm(total / perFriend.length);
+  $("res-count").textContent = `${friends.length}`;
+
+  const list = $("res-per");
+  list.innerHTML = "";
+  friends.forEach((f, i) => {
+    const row = document.createElement("div");
+    row.className = "pf-row";
+    row.innerHTML = `<span class="sw" style="background:${f.color}"></span>
+                     <span class="nm">${esc(f.name)}</span>
+                     <span class="ds">${fmtKm(perFriend[i])}</span>`;
+    list.appendChild(row);
+  });
+
+  $("res-gmaps").href = `https://www.google.com/maps/search/?api=1&query=${meeting.lat},${meeting.lon}`;
+  $("result").classList.add("show");
+}
+
+/* =========================================================================
+ * Sharing: encode friends into the URL hash so you can send the map to a friend
+ * ========================================================================= */
+function serialize() {
+  return encodeURIComponent(JSON.stringify(friends.map((f) => ({ name: f.name, lat: f.lat, lon: f.lon }))));
+}
+function deserialize(s) {
+  const arr = JSON.parse(decodeURIComponent(s));
+  if (!Array.isArray(arr)) return false;
+  friends = []; markers = {}; clearResult();
+  arr.forEach((o) => addFriend(o.name, parseFloat(o.lat), parseFloat(o.lon)));
+  fitToFriends();
+  return true;
+}
+function buildShareUrl() {
+  const base = location.href.split("#")[0];
+  return base + "#" + serialize();
+}
+
+function persist() {
+  try {
+    const data = JSON.stringify(friends.map((f) => ({ name: f.name, lat: f.lat, lon: f.lon })));
+    localStorage.setItem("meetup-friends", data);
+    history.replaceState(null, "", "#" + serialize());
+  } catch (e) { /* sandboxed iframe: ignore */ }
+}
+
+$("res-share").addEventListener("click", async () => {
+  const url = buildShareUrl();
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Invite link copied — send it to your friends");
+  } catch (e) {
+    // Clipboard blocked (e.g. sandboxed iframe) — show it to copy manually
+    toast("Copy this link: " + url);
+  }
+});
+
+/* =========================================================================
+ * Demo + layer toggle
+ * ========================================================================= */
+const DEMO = [
+  { name: "Aiman", lat: 3.2377959, lon: 101.6813757 }, // Batu Caves
+  { name: "Mei",   lat: 3.0724851, lon: 101.6065500 }, // Sunway Pyramid
+  { name: "Arjun", lat: 3.0789392, lon: 101.7326363 }, // UCSI University
+  { name: "Nurul", lat: 3.1506248, lon: 101.6146934 }, // 1 Utama
+];
+
+$("demo").addEventListener("click", () => {
+  friends = []; markers = {}; clearResult();
+  Object.values(markers).forEach((m) => map.removeLayer(m));
+  markers = {};
+  DEMO.forEach((o) => addFriend(o.name, o.lat, o.lon));
+  fitToFriends();
+  toast("4 friends in Kuala Lumpur — hit “Find meeting point”");
+});
+
+$("layers").addEventListener("click", () => {
+  useDarkTiles = !useDarkTiles;
+  setTiles(useDarkTiles);
+  $("layers").textContent = useDarkTiles ? "Light map" : "Dark map";
+});
+
+/* ---------- Boot: restore from hash or localStorage ---------- */
+function boot() {
+  try {
+    const h = decodeURIComponent(location.hash.replace(/^#/, ""));
+    if (h && deserialize(h)) return;
+  } catch (e) { /* malformed hash — fall through */ }
+  try {
+    const s = localStorage.getItem("meetup-friends");
+    if (s && deserialize(s)) return;
+  } catch (e) {}
+  renderFriends();
+}
+boot();
+</script>
+</body>
+</html>
