@@ -470,6 +470,10 @@ const ORS = "https://api.heigit.org";
 // page source — restrict it to your domain in the HeiGIT dashboard to stop
 // others from burning your quota. See https://account.heigit.org/
 const ORS_KEY = "eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6IjgzMDVjMzA4ZWJhNDRiYzI5ZjVhOWNhNTEzZmEyZDk5IiwiaCI6Im11cm11cjY0In0=";
+// Google Maps API key — OPTIONAL. When set it unlocks: (1) toll prices per
+// friend's drive, (2) Google star ratings for suggestions. Leave empty to
+// skip both gracefully. Restrict the key to your domain in Google Cloud.
+const GOOGLE_KEY = "";
 const FRIEND_COLORS = ["#ff5c39", "#22d3ee", "#a3e635", "#c084fc",
                        "#fbbf24", "#f472b6", "#34d399", "#60a5fa"];
 
@@ -846,7 +850,44 @@ async function routeGeometry(a, b) {
   return null;
 }
 
-/* ---------- Hangout places (Overpass — free, no key) ---------- */
+/* ---------- Google Maps (optional key) — tolls ---------- */
+
+const CURRENCY_SYMBOLS = { MYR: "RM", USD: "$", SGD: "S$", IDR: "Rp", THB: "฿", EUR: "€", GBP: "£", AUD: "A$", JPY: "¥" };
+function formatMoney(m) {
+  const amount = Number(m.units || 0) + Number(m.nanos || 0) / 1e9;
+  const sym = CURRENCY_SYMBOLS[m.currencyCode] || (m.currencyCode ? m.currencyCode + " " : "");
+  return `${sym}${amount.toFixed(2)}`;
+}
+
+/* Estimated toll price for a drive, via Google Routes API. Null = no tolls
+   or unavailable. */
+async function googleTollPrice(a, b) {
+  if (!GOOGLE_KEY) return null;
+  try {
+    const data = await fetchJson("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      headers: {
+        "X-Goog-Api-Key": GOOGLE_KEY,
+        "X-Goog-FieldMask": "routes.travelAdvisory.tollInfo",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: a.lat, longitude: a.lon } } },
+        destination: { location: { latLng: { latitude: b.lat, longitude: b.lon } } },
+        travelMode: "DRIVE",
+        extraComputations: ["TOLLS"],
+      }),
+    });
+    const toll = data.routes && data.routes[0] && data.routes[0].travelAdvisory && data.routes[0].travelAdvisory.tollInfo;
+    const prices = toll && toll.estimatedPrice;
+    if (!prices || !prices.length) return null;
+    return prices.map(formatMoney).join(" + ");
+  } catch (e) {
+    return null;
+  }
+}
+
+/* ---------- Hangout places (ORS POI, Overpass fallback) ---------- */
 
 /* Rough spread of the group in metres (max distance from centroid). */
 function spreadRadius() {
@@ -1042,7 +1083,14 @@ async function compute() {
       catch (e) { placeName = null; }
     }
 
-    renderResult({ meeting, placeName, perFriend, road: true, suggestions });
+    // Toll prices per friend's drive (Google Routes API) — only if key set
+    let tolls = null;
+    if (GOOGLE_KEY) {
+      status("Checking tolls…");
+      tolls = await Promise.all(friends.map((f) => googleTollPrice(f, meeting).catch(() => null)));
+    }
+
+    renderResult({ meeting, placeName, perFriend, road: true, suggestions, tolls });
     status(null);
   } catch (err) {
     console.warn("Road API unavailable — using straight-line fallback", err);
@@ -1113,7 +1161,7 @@ function placeMeeting(p) {
 }
 
 /* ---------- Result card ---------- */
-function renderResult({ meeting, placeName, perFriend, road, suggestions }) {
+function renderResult({ meeting, placeName, perFriend, road, suggestions, tolls }) {
   const total = perFriend.reduce((a, b) => a + b, 0);
   const maxD = Math.max(...perFriend);
 
@@ -1126,11 +1174,12 @@ function renderResult({ meeting, placeName, perFriend, road, suggestions }) {
   const list = $("res-per");
   list.innerHTML = "";
   friends.forEach((f, i) => {
+    const toll = tolls ? (tolls[i] ? ` · toll ${tolls[i]}` : " · no toll") : "";
     const row = document.createElement("div");
     row.className = "pf-row";
     row.innerHTML = `<span class="sw" style="background:${f.color}"></span>
                      <span class="nm">${esc(f.name)}</span>
-                     <span class="ds">${fmtKm(perFriend[i])}</span>`;
+                     <span class="ds">${fmtKm(perFriend[i])}${toll}</span>`;
     list.appendChild(row);
   });
 
